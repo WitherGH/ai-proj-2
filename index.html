@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hello AI</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #f4f4f9;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      margin: 0;
+    }
+    .chat-container {
+      width: 420px;
+      height: 640px;
+      background: #ffffff;
+      border-radius: 12px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+      display: flex;
+      flex-direction: column;
+    }
+    .header {
+      padding: 10px 14px;
+      border-bottom: 1px solid #eee;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #22c55e;
+    }
+    .chat-box {
+      flex: 1;
+      padding: 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .message {
+      padding: 10px 14px;
+      border-radius: 16px;
+      max-width: 78%;
+      word-wrap: break-word;
+      line-height: 1.35;
+    }
+    .user {
+      align-self: flex-end;
+      background: #2563eb;
+      color: #ffffff;
+    }
+    .ai {
+      align-self: flex-start;
+      background: #eef2f7;
+      color: #0f172a;
+    }
+    .typing {
+      font-style: italic;
+      color: gray;
+    }
+    form {
+      display: flex;
+      border-top: 1px solid #eee;
+    }
+    input {
+      flex: 1;
+      padding: 12px;
+      border: none;
+      border-radius: 0 0 0 12px;
+      outline: none;
+      font-size: 14px;
+    }
+    button {
+      padding: 0 16px;
+      border: none;
+      background: #2563eb;
+      color: white;
+      border-radius: 0 0 12px 0;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+  </style>
+</head>
+<body>
+  <div class="chat-container">
+    <div class="header">
+      <span class="dot"></span>
+      Hello AI
+    </div>
+    <div class="chat-box" id="chatBox">
+      <div class="message ai">👋 Hello! I'm a ChatGPT wrapper. Ask me anything.</div>
+    </div>
+
+    <form id="chatForm">
+      <input
+        type="text"
+        id="prompt"
+        placeholder="Type your message and press Enter..."
+      />
+      <button id="sendBtn" type="submit">Send</button>
+    </form>
+  </div>
+  <script>
+    const isLocalHost =
+        location.hostname === "localhost" ||
+        location.hostname === "127.0.0.1";
+
+    const API_BASE =
+        location.protocol === "file:" || isLocalHost ? "http://localhost:8787" : "";
+
+    const chatBox = document.getElementById("chatBox");
+    const chatForm = document.getElementById("chatForm");
+    const promptInput = document.getElementById("prompt");
+    const sendBtn = document.getElementById("sendBtn");
+    function addBubble(sender, text = "") {
+      const el = document.createElement("div");
+      el.className = `message ${sender}`;
+      el.textContent = text;
+      chatBox.appendChild(el);
+      chatBox.scrollTop = chatBox.scrollHeight;
+      return el;
+    }
+    function createTypewriter(targetEl, opts = { speedMs: 30 }) {
+      let buffer = "";
+      let done = false;
+      let timer = null;
+      const start = () => {
+        if (timer) return;
+        timer = setInterval(() => {
+          if (buffer.length > 0) {
+            targetEl.textContent += buffer[0];
+            buffer = buffer.slice(1);
+            chatBox.scrollTop = chatBox.scrollHeight;
+          } else if (done) {
+            clearInterval(timer);
+            timer = null;
+          }
+        }, opts.speedMs);
+      };
+      return {
+        push: (text) => {
+          buffer += text;
+          start();
+        },
+        finish: () => {
+          done = true;
+        },
+      };
+    }
+
+    async function streamAIResponse(prompt) {
+      addBubble("user", prompt);
+
+      const aiBubble = addBubble("ai", "");
+      const writer = createTypewriter(aiBubble, { speedMs: 30 });
+
+      const ghost = addBubble("ai", "AI is typing...");
+      ghost.classList.add("typing");
+
+      try {
+        const res = await fetch(API_BASE + "/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt }),
+        });
+        if (!res.ok) {
+          let errorText = "";
+          try { errorText = await res.text(); } catch {}
+          ghost.remove();
+          writer.push(`⚠️ Server error (${res.status}): ${errorText || 'Unexpected response'}`);
+          writer.finish();
+          return;
+        }
+        if (!res.body) {
+          ghost.remove();
+          writer.push('⚠️ No stream from server.');
+          writer.finish();
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let receivedAny = false;
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const chunk = decoder.decode(value, { stream: true });
+          if (!receivedAny) {
+            ghost.remove();
+            receivedAny = true;
+          }
+          writer.push(chunk);
+        }
+        writer.finish();
+      } catch (err) {
+        ghost.remove();
+        writer.push(`Network error: ${err.message}`);
+        writer.finish();
+      }
+    }
+    chatForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const prompt = promptInput.value.trim();
+      if (!prompt) return;
+      sendBtn.disabled = true;
+      promptInput.value = "";
+      await streamAIResponse(prompt);
+      sendBtn.disabled = false;
+      promptInput.focus();
+    });
+  </script>
+</body>
+</html> 
